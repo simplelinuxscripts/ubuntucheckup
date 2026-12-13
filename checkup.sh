@@ -1460,7 +1460,7 @@ fi
 hw_devices_without_driver=$(sudo lshw | grep -A1 UNCLAIMED | grep -v '^--$' | sed 's/^[[:space:]]*//' | paste - - | grep -v "System peripheral" | grep -v "RAM memory" | grep -v "OEM Define 1")
 if [ -n "$hw_devices_without_driver" ]; then
     echo "$hw_devices_without_driver"
-    print_warning "above HW devices have no driver"
+    print_warning "no driver is attached to above HW device(s), so they may not function normally"
 else
     print_success "drivers"
 fi
