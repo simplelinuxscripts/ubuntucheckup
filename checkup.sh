@@ -175,31 +175,6 @@ else
 fi
 
 echo
-echo "---------- Session check ----------"
-echo
-
-# Check that ubuntu wayland session is available (safer than X11 and Xorg)
-ubuntu_wayland_sessions=$(ls /usr/share/wayland-sessions/ | grep -E "ubuntu.*\.desktop") # example of ls /usr/share/wayland-sessions/ output: plasma.desktop  ubuntu-wayland.desktop  ubuntu.desktop
-if [ -z "${ubuntu_wayland_sessions}" ]; then
-    print_error "no ubuntu wayland session is available"
-# Check that current session type is wayland (safer than X11 and Xorg)
-elif ! [ "${XDG_SESSION_TYPE:-}" == "wayland" ]; then
-    print_error "wayland session type was not selected in login screen (${XDG_SESSION_TYPE:-})"
-else
-    print_success "wayland session"
-fi
-
-# Check if sessions were opened by other users
-# (gdm stands for GNOME Display Manager)
-sessions_opened_by_other_users=$(journalctl -u systemd-logind --no-pager | grep -i "New session" | grep -v "$(whoami)." | grep -v "user gdm." | grep -v "user 'gdm'" | grep -v "user sddm." | grep -v "user 'sddm'")
-if [ -n "$sessions_opened_by_other_users" ]; then
-    echo "$sessions_opened_by_other_users"
-    print_warning "sessions were opened by above other user(s)"
-else
-    print_success "opened sessions"
-fi
-
-echo
 echo "---------- Network check ----------"
 echo
 
@@ -256,6 +231,93 @@ if [ "$ufw_status_1" == "Status: active" ]; then
     fi
 else
     print_error "ufw disabled ('sudo ufw enable' to be run)"
+fi
+
+echo
+echo "---------- Ubuntu release check ----------"
+echo
+
+# Check Long Term Support release
+release=$(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-unknown}")
+if grep -q "LTS" <<<"$release"; then
+    print_success "LTS release ($release)"
+else
+    print_warning "'$release' is not an LTS release, consider upgrading"
+fi
+
+# Check end of standard support
+# Note: ignores whether the machine is attached to Ubuntu Pro
+WARN="${1:-365}"
+series=$(lsb_release -cs)
+days=$(ubuntu-distro-info --series="$series" --days=eol)
+if ! [[ "$days" =~ ^-?[0-9]+$ ]]; then
+    print_error "could not determine end of standard support"
+elif [ "$days" -lt 0 ]; then
+    print_error "standard support has expired"
+elif [ "$days" -le "$WARN" ]; then
+    print_warning "standard support will end in $days days"
+else
+    print_success "standard support ($days days left)"
+fi
+
+# Check Ubuntu Pro
+if command -v pro &> /dev/null; then
+    status_json=$(pro status --format json 2>/dev/null)
+    # syntax: "attached": true
+    attached=$(printf '%s' "$status_json" | grep -o '"attached": *\(true\|false\)' | grep -o 'true\|false')
+    if [ "$attached" == "true" ]; then
+        error_found=0
+        # syntax: "name": "esm-apps", "status": "enabled"
+        esm_apps=$(printf '%s' "$status_json" | tr -d '\n' \
+                | grep -o '"name": *"esm-apps", *"status": *"[a-z-]*"' \
+                | grep -o '"status": *"[a-z-]*"' | grep -o '"[a-z-]*"$' | tr -d '"')
+        if [ "$esm_apps" != "enabled" ]; then
+            print_error "esm-apps is not enabled for Ubuntu Pro (status is '${esm_apps:-unknown}' - 'sudo pro enable esm-apps' to be run)"
+            error_found=1
+        fi
+        if [ -f "${CHECKUP_FOLDER}/ubuntu_pro_status_sauv.txt" ]; then
+            pro status > "${CHECKUP_FOLDER}/ubuntu_pro_status_current.txt" 2>&1
+            diff -w "${CHECKUP_FOLDER}/ubuntu_pro_status_sauv.txt" "${CHECKUP_FOLDER}/ubuntu_pro_status_current.txt"
+            if [ $? -ne 0 ]; then
+                print_error "Ubuntu Pro status has changed (check changes and copy file ${CHECKUP_FOLDER}/ubuntu_pro_status_current.txt to ${CHECKUP_FOLDER}/ubuntu_pro_status_sauv.txt)"
+                error_found=1
+            fi
+        else
+            print_warning "Ubuntu Pro status check is skipped because reference file ${CHECKUP_FOLDER}/ubuntu_pro_status_sauv.txt does not exist"
+        fi
+        if [ ${error_found} -eq 0 ]; then
+            print_success "Ubuntu Pro"
+        fi
+    else
+        print_warning "machine is not attached to Ubuntu Pro (free subscription for personal usage - 'sudo pro attach <token>' could be run)"
+    fi
+else
+    print_warning "pro command not found (ubuntu-pro-client package): cannot check Ubuntu Pro status"
+fi
+
+echo
+echo "---------- Session check ----------"
+echo
+
+# Check that ubuntu wayland session is available (safer than X11 and Xorg)
+ubuntu_wayland_sessions=$(ls /usr/share/wayland-sessions/ | grep -E "ubuntu.*\.desktop") # example of ls /usr/share/wayland-sessions/ output: plasma.desktop  ubuntu-wayland.desktop  ubuntu.desktop
+if [ -z "${ubuntu_wayland_sessions}" ]; then
+    print_error "no ubuntu wayland session is available"
+# Check that current session type is wayland (safer than X11 and Xorg)
+elif ! [ "${XDG_SESSION_TYPE:-}" == "wayland" ]; then
+    print_error "wayland session type was not selected in login screen (${XDG_SESSION_TYPE:-})"
+else
+    print_success "wayland session"
+fi
+
+# Check if sessions were opened by other users
+# (gdm stands for GNOME Display Manager)
+sessions_opened_by_other_users=$(journalctl -u systemd-logind --no-pager | grep -i "New session" | grep -v "$(whoami)." | grep -v "user gdm." | grep -v "user 'gdm'" | grep -v "user sddm." | grep -v "user 'sddm'")
+if [ -n "$sessions_opened_by_other_users" ]; then
+    echo "$sessions_opened_by_other_users"
+    print_warning "sessions were opened by above other user(s)"
+else
+    print_success "opened sessions"
 fi
 
 echo
@@ -472,7 +534,7 @@ echo
 
 # Check repository list
 error_found=0
-unexpected_repo_urls=$(apt-cache policy | grep -oE '\bhttp[^ ]+' | grep -v 'http://security.ubuntu.com/ubuntu' | grep -v 'http://archive.ubuntu.com/ubuntu')
+unexpected_repo_urls=$(apt-cache policy | grep -oE '\bhttp[^ ]+' | grep -v 'http://archive.ubuntu.com/ubuntu' | grep -v 'http://security.ubuntu.com/ubuntu' | grep -v 'https://esm.ubuntu.com/apps/ubuntu')
 if [ -n "${unexpected_repo_urls}" ]; then
     echo "${unexpected_repo_urls}"
     print_error "above repository URLs are unexpected"
@@ -531,7 +593,7 @@ if command -v systemctl &> /dev/null; then
         print_success "systemd"
     fi
 else
-    print_error "systemd is not installed"
+    print_error "systemd command not found"
 fi
 
 # Check software updates
@@ -1437,6 +1499,7 @@ if [ -n "$backports_packages" ]; then
 fi
 
 # Check outdated cached packages
+sudo apt autoclean -y
 autoclean_outdated_cached_packages=$(sudo apt-get -s autoclean 2>/dev/null | grep -E '^(Del|Free)')
 if [ -n "$autoclean_outdated_cached_packages" ]; then
     echo "$autoclean_outdated_cached_packages"
@@ -1665,7 +1728,7 @@ if [ ${CHECK_MODE} -ne 0 ]; then
             package_errors_str="no URL! ${package_errors_str}"
         fi
         # Official repository URLs as in ubuntu.sources file
-        if echo "${repo_url}" | grep -v "http://archive.ubuntu.com/ubuntu" | grep -v "http://security.ubuntu.com/ubuntu" > /dev/null; then
+        if echo "${repo_url}" | grep -v 'http://archive.ubuntu.com/ubuntu' | grep -v 'http://security.ubuntu.com/ubuntu' | grep -v 'https://esm.ubuntu.com/apps/ubuntu' > /dev/null; then
             package_errors_str="non-official! ${package_errors_str}"
         fi
         if [ -n "${package_errors_str}" ]; then
